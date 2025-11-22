@@ -1,0 +1,48 @@
+# Build directory
+build/
+
+# CMake
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CTestTestfile.cmake
+*.cmake
+!CMakeLists.txt
+!pico_sdk_import.cmake
+
+# Compiled binaries
+*.elf
+*.bin
+*.hex
+*.uf2
+*.map
+*.dis
+
+# Object files
+*.o
+*.obj
+
+# IDE files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Test output files (user-generated)
+actual.txt
+direct.txt
+proxied.txt
+baseline.txt
+output*.txt
+xx
+
+# Backup files
+*.bak
+*.orig

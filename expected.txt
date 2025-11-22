@@ -1,0 +1,31 @@
+=== kb-tester: Human-like Typing Test ===
+
+Hello from kb-tester!
+This is a test of the UK QWERTY keyboard layout with random timing.
+
+Testing special characters:
+  Quotes: "Hello" and 'world'
+  Symbols: !@#$%^&*()_+-={}[]|\:;"'<>,.?/
+  Numbers: 0123456789
+  UK Pound: £100.00
+
+Testing case:
+  lowercase: abcdefghijklmnopqrstuvwxyz
+  UPPERCASE: ABCDEFGHIJKLMNOPQRSTUVWXYZ
+
+--- Stress Test Patterns ---
+
+Rapid burst: thequickbrownfoxjumpsoverthelazydog
+With spaces: the quick brown fox jumps over the lazy dog
+Shift heavy: The Quick Brown Fox Jumps Over The Lazy Dog!
+Number spam: 1234567890 9876543210 1357924680
+Symbol test: {{[[((<<>>))]]}} !!!??? @@@### $$$%%%
+
+--- Edge Case Tests ---
+
+Repeated chars: aaaaaaaaaa AAAAAAAAAA 1111111111
+Alt shift: AaAaAaAa BbBbBbBb CcCcCcCc DdDdDdDd
+Punctuation: ... ,,, ;;; ::: --- ___ +++
+
+--- End of Test ---
+
