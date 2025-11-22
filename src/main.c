@@ -39,8 +39,8 @@ typedef struct {
     size_t text_len;
     size_t current_index;
     uint32_t next_action_time_ms;
-    char last_char;
     uint32_t chars_sent;
+    bool key_was_sent;  // Track if we actually sent a key in PRESSED state
 } typing_context_t;
 
 static typing_context_t typing_ctx = {0};
@@ -115,8 +115,8 @@ void start_typing(const char* text)
     typing_ctx.text_len = strlen(text);
     typing_ctx.current_index = 0;
     typing_ctx.next_action_time_ms = millis();
-    typing_ctx.last_char = '\0';
     typing_ctx.chars_sent = 0;
+    typing_ctx.key_was_sent = false;
 
     printf("\nStarting typing state machine...\n");
     printf("Text length: %zu characters\n", typing_ctx.text_len);
@@ -140,23 +140,26 @@ void typing_task(void)
                 break;
             }
 
-            // Move to key press state
+            // Move to key press state (will process next iteration)
             typing_ctx.state = TYPING_KEY_PRESSED;
-            // Fall through to process immediately
-            __attribute__((fallthrough));
+            typing_ctx.next_action_time_ms = now;  // Process immediately next time
+            break;
 
         case TYPING_KEY_PRESSED: {
             char c = typing_ctx.text[typing_ctx.current_index];
+            typing_ctx.key_was_sent = false;
 
             // Send key press
             if (c == '\n' || c == '\r') {
                 // Enter key
                 uint8_t keycode[6] = {0x28, 0, 0, 0, 0, 0};
                 tud_hid_keyboard_report(0, 0, keycode);
+                typing_ctx.key_was_sent = true;
             } else if (c == '\t') {
                 // Tab key
                 uint8_t keycode[6] = {0x2B, 0, 0, 0, 0, 0};
                 tud_hid_keyboard_report(0, 0, keycode);
+                typing_ctx.key_was_sent = true;
             } else {
                 // Regular character
                 uint8_t char_index = (uint8_t)c;
@@ -165,15 +168,22 @@ void typing_task(void)
                     if (mapping.key != 0 || c == ' ') {
                         uint8_t keycode[6] = {mapping.key, 0, 0, 0, 0, 0};
                         tud_hid_keyboard_report(0, mapping.mod, keycode);
-                    } else {
-                        printf("WARN: No mapping for 0x%02x\n", char_index);
+                        typing_ctx.key_was_sent = true;
                     }
                 }
             }
 
-            // Schedule key release after 5-8ms hold time
-            uint32_t hold_time = (random_range(0, 100) < 90) ? random_range(5, 8) : 8;
-            typing_ctx.next_action_time_ms = now + hold_time;
+            // If we couldn't send this character, skip it
+            if (!typing_ctx.key_was_sent) {
+                printf("SKIP: char 0x%02x at index %zu\n", (uint8_t)c, typing_ctx.current_index);
+                typing_ctx.current_index++;
+                typing_ctx.state = TYPING_IDLE;
+                typing_ctx.next_action_time_ms = now + 5;  // Small delay before next
+                break;
+            }
+
+            // Schedule key release - 10ms to ensure press report is sent
+            typing_ctx.next_action_time_ms = now + 10;
             typing_ctx.state = TYPING_KEY_RELEASED;
             break;
         }
@@ -182,32 +192,24 @@ void typing_task(void)
             // Send key release
             tud_hid_keyboard_report(0, 0, NULL);
 
-            char current_char = typing_ctx.text[typing_ctx.current_index];
+            typing_ctx.current_index++;  // Move to next character
+            typing_ctx.chars_sent++;
 
             // Calculate delay until next character
+            // All characters treated the same - no special "repeat" logic needed!
+            // Minimum 30ms to ensure USB fully processes the release
             uint32_t delay;
-            bool is_repeat = (current_char == typing_ctx.last_char) &&
-                            (current_char >= 32 && current_char < 127);
+            uint32_t rand_val = random_range(0, 100);
 
-            if (is_repeat) {
-                // Same key repeated - need longer gap
-                delay = random_range(20, 61);
+            if (rand_val < 50) {
+                delay = random_range(30, 60);  // Fast typing (min 30ms for USB)
+            } else if (rand_val < 85) {
+                delay = random_range(60, 151);  // Normal typing
+            } else if (rand_val < 97) {
+                delay = random_range(150, 401);  // Pause
             } else {
-                uint32_t rand_val = random_range(0, 100);
-                if (rand_val < 50) {
-                    delay = random_range(10, 41);  // Fast typing
-                } else if (rand_val < 85) {
-                    delay = random_range(40, 151);  // Normal typing
-                } else if (rand_val < 97) {
-                    delay = random_range(150, 401);  // Pause
-                } else {
-                    delay = random_range(400, 751);  // Long pause
-                }
+                delay = random_range(400, 751);  // Long pause
             }
-
-            typing_ctx.last_char = current_char;
-            typing_ctx.current_index++;
-            typing_ctx.chars_sent++;
 
             // Progress indicator
             if (typing_ctx.chars_sent % 50 == 0) {
@@ -222,8 +224,9 @@ void typing_task(void)
         }
 
         case TYPING_WAITING_NEXT:
-            // Just waiting for next character time
+            // Transition back to idle (next iteration will process next char)
             typing_ctx.state = TYPING_IDLE;
+            typing_ctx.next_action_time_ms = now;  // Ready for next char
             break;
 
         case TYPING_COMPLETE:
@@ -312,6 +315,9 @@ int main(void)
     printf("\n");
 
     // Test message
+    // NOTE: Symbols line removed because special characters (|\, etc.)
+    // may not work correctly on laptop keyboards vs full-size UK keyboards.
+    // Focus is on normal text since user reported drops in regular words.
     const char* test_message =
         "=== kb-tester: Human-like Typing Test ===\n"
         "\n"
@@ -320,7 +326,6 @@ int main(void)
         "\n"
         "Testing special characters:\n"
         "  Quotes: \"Hello\" and 'world'\n"
-        "  Symbols: !@#$%^&*()_+-={}[]|\\:;\"'<>,.?/\n"
         "  Numbers: 0123456789\n"
         "  UK Pound: \xc2\xa3""100.00\n"
         "\n"
@@ -345,12 +350,12 @@ int main(void)
         "--- End of Test ---\n"
         "\n";
 
-    // Type with human-like random timing
+    // Type with human-like random typing
     printf("Mode: Human-like typing with state machine\n");
-    printf("  - Key hold time: 5-8ms (very short, avoid OS repeat)\n");
-    printf("  - Inter-key delay: 10-750ms (variable)\n");
-    printf("  - Repeated chars: 20-60ms gap (ensures separate presses)\n");
-    printf("  - USB serviced every ~1ms (proper embedded approach)\n");
+    printf("  - Key hold time: 10ms (constant, avoid OS repeat)\n");
+    printf("  - Inter-key delay: 30-750ms (variable, min 30ms for USB)\n");
+    printf("  - All chars treated equally (no special repeat logic)\n");
+    printf("  - USB serviced every ~0.1ms (proper embedded approach)\n");
     printf("  - Total characters: %zu\n", strlen(test_message));
     printf("\n");
 
