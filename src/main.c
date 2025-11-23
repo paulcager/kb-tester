@@ -15,6 +15,10 @@
 #include "bsp/board.h"
 #include "char_to_hid.h"
 
+// For overlap test
+#define HID_KEY_T 0x17
+#define HID_KEY_O 0x12
+
 // LED blink pattern
 static uint32_t blink_interval_ms = 1000;
 
@@ -28,7 +32,7 @@ static uint32_t rng_state = 0;
 // A single static report to prevent stack-related race conditions
 static hid_keyboard_report_t keyboard_report;
 
-// Typing state machine
+// --- String-based Typing State Machine ---
 typedef enum {
     TYPING_IDLE,
     TYPING_KEY_PRESS,
@@ -36,7 +40,6 @@ typedef enum {
     TYPING_COMPLETE
 } typing_state_t;
 
-// Typing speed mode
 typedef enum {
     TYPING_MODE_HUMAN,
     TYPING_MODE_MAX_SPEED
@@ -54,9 +57,27 @@ typedef struct {
 
 static typing_context_t typing_ctx = {0};
 
+
+// --- Overlap Test State Machine ---
+typedef enum {
+    OVERLAP_IDLE,
+    OVERLAP_PRESS_T,
+    OVERLAP_PRESS_O,
+    OVERLAP_RELEASE_T,
+    OVERLAP_RELEASE_O,
+    OVERLAP_SEND_NEWLINE,
+    OVERLAP_RELEASE_NEWLINE,
+    OVERLAP_DONE
+} overlap_state_t;
+
+static overlap_state_t overlap_ctx = OVERLAP_IDLE;
+static uint32_t overlap_next_action_time_ms = 0;
+
+
 // Forward declarations
 void typing_task(void);
 void start_typing(const char* text, typing_mode_t mode);
+void overlap_task(void);
 void led_blinking_task(void);
 uint32_t random_range(uint32_t min, uint32_t max);
 uint32_t millis(void);
@@ -64,50 +85,31 @@ uint32_t millis(void);
 //--------------------------------------------------------------------+
 // TinyUSB HID Callbacks
 //--------------------------------------------------------------------+
-
-// Invoked when received GET_REPORT control request
-uint16_t tud_hid_get_report_cb(uint8_t instance, uint8_t report_id,
-                                hid_report_type_t report_type,
-                                uint8_t* buffer, uint16_t reqlen)
-{
-    (void) instance; (void) report_id; (void) report_type; (void) buffer; (void) reqlen;
-    return 0;
+uint16_t tud_hid_get_report_cb(uint8_t instance, uint8_t report_id, hid_report_type_t report_type, uint8_t* buffer, uint16_t reqlen) {
+    (void) instance; (void) report_id; (void) report_type; (void) buffer; (void) reqlen; return 0;
 }
-
-// Invoked when received SET_REPORT control request
-void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id,
-                            hid_report_type_t report_type,
-                            uint8_t const* buffer, uint16_t bufsize)
-{
+void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id, hid_report_type_t report_type, uint8_t const* buffer, uint16_t bufsize) {
     (void) instance; (void) report_id; (void) report_type; (void) buffer; (void) bufsize;
 }
-
-// Invoked when a HID report is successfully sent to the host
-void tud_hid_report_complete_cb(uint8_t instance, uint8_t const* report, uint16_t len)
-{
+void tud_hid_report_complete_cb(uint8_t instance, uint8_t const* report, uint16_t len) {
     (void) instance; (void) report; (void) len;
 }
-
 
 //--------------------------------------------------------------------+
 // Main Functions
 //--------------------------------------------------------------------+
-
-uint32_t millis(void)
-{
+uint32_t millis(void) {
     return to_ms_since_boot(get_absolute_time());
 }
 
-uint32_t random_range(uint32_t min, uint32_t max)
-{
+uint32_t random_range(uint32_t min, uint32_t max) {
     rng_state = (rng_state * 1664525UL + 1013904223UL);
     uint32_t range = max - min;
     if (range == 0) return min;
     return min + (rng_state % range);
 }
 
-void start_typing(const char* text, typing_mode_t mode)
-{
+void start_typing(const char* text, typing_mode_t mode) {
     typing_ctx.state = TYPING_IDLE;
     typing_ctx.mode = mode;
     typing_ctx.text = text;
@@ -115,14 +117,11 @@ void start_typing(const char* text, typing_mode_t mode)
     typing_ctx.current_index = 0;
     typing_ctx.next_action_time_ms = millis();
     typing_ctx.chars_sent = 0;
-
     printf("Text length: %zu characters\n", typing_ctx.text_len);
 }
 
-void typing_task(void)
-{
+void typing_task(void) {
     uint32_t now = millis();
-
     if (now < typing_ctx.next_action_time_ms || !tud_hid_ready()) {
         return;
     }
@@ -139,7 +138,6 @@ void typing_task(void)
         case TYPING_KEY_PRESS: {
             char c = typing_ctx.text[typing_ctx.current_index];
             bool sent = false;
-
             memset(&keyboard_report, 0, sizeof(keyboard_report));
 
             if (c == '\n' || c == '\r') {
@@ -174,7 +172,6 @@ void typing_task(void)
 
         case TYPING_KEY_RELEASE: {
             tud_hid_keyboard_report(0, 0, NULL);
-
             typing_ctx.current_index++;
             typing_ctx.chars_sent++;
 
@@ -191,23 +188,84 @@ void typing_task(void)
                 else if (rand_val < 85) delay = random_range(30, 75);
                 else if (rand_val < 97) delay = random_range(75, 200);
                 else                    delay = random_range(200, 375);
-            } else { // TYPING_MODE_MAX_SPEED
-                delay = 2; // Minimal delay, mostly gated by tud_hid_ready()
+            } else {
+                delay = 2;
             }
-
             typing_ctx.next_action_time_ms = now + delay;
             typing_ctx.state = TYPING_IDLE;
             break;
         }
+        case TYPING_COMPLETE: break;
+    }
+}
 
-        case TYPING_COMPLETE:
-            // This state is now just a signal to the main loop
+void overlap_task(void) {
+    uint32_t now = millis();
+    if (now < overlap_next_action_time_ms || !tud_hid_ready()) {
+        return;
+    }
+
+    memset(&keyboard_report, 0, sizeof(keyboard_report));
+    uint32_t delay = 20; // 20ms between events in this sequence
+
+    switch (overlap_ctx) {
+        case OVERLAP_IDLE:
+            overlap_ctx = OVERLAP_PRESS_T;
+            break;
+
+        case OVERLAP_PRESS_T:
+            printf("  Overlap: Press T\n");
+            keyboard_report.keycode[0] = HID_KEY_T;
+            tud_hid_keyboard_report(0, 0, keyboard_report.keycode);
+            overlap_next_action_time_ms = now + delay;
+            overlap_ctx = OVERLAP_PRESS_O;
+            break;
+
+        case OVERLAP_PRESS_O:
+            printf("  Overlap: Press O (T still held)\n");
+            keyboard_report.keycode[0] = HID_KEY_T;
+            keyboard_report.keycode[1] = HID_KEY_O;
+            tud_hid_keyboard_report(0, 0, keyboard_report.keycode);
+            overlap_next_action_time_ms = now + delay;
+            overlap_ctx = OVERLAP_RELEASE_T;
+            break;
+
+        case OVERLAP_RELEASE_T:
+            printf("  Overlap: Release T (O still held)\n");
+            keyboard_report.keycode[0] = HID_KEY_O;
+            tud_hid_keyboard_report(0, 0, keyboard_report.keycode);
+            overlap_next_action_time_ms = now + delay;
+            overlap_ctx = OVERLAP_RELEASE_O;
+            break;
+
+        case OVERLAP_RELEASE_O:
+            printf("  Overlap: Release O (all up)\n");
+            tud_hid_keyboard_report(0, 0, NULL);
+            overlap_next_action_time_ms = now + delay;
+            overlap_ctx = OVERLAP_SEND_NEWLINE;
+            break;
+
+        case OVERLAP_SEND_NEWLINE:
+            printf("  Overlap: Send newline\n");
+            keyboard_report.keycode[0] = 0x28; // Enter key
+            tud_hid_keyboard_report(0, 0, keyboard_report.keycode);
+            overlap_next_action_time_ms = now + 10;
+            overlap_ctx = OVERLAP_RELEASE_NEWLINE;
+            break;
+
+        case OVERLAP_RELEASE_NEWLINE:
+            printf("  Overlap: Release newline\n");
+            tud_hid_keyboard_report(0, 0, NULL);
+            overlap_next_action_time_ms = now + 500; // Pause before finishing
+            overlap_ctx = OVERLAP_DONE;
+            break;
+
+        case OVERLAP_DONE:
             break;
     }
 }
 
-void led_blinking_task(void)
-{
+void led_blinking_task(void) {
     if (blink_interval_ms == 0) return;
     absolute_time_t now = get_absolute_time();
     if (absolute_time_diff_us(last_blink, now) > (blink_interval_ms * 1000)) {
@@ -220,24 +278,22 @@ void led_blinking_task(void)
 //--------------------------------------------------------------------+
 // Main
 //--------------------------------------------------------------------+
-
-// Overall test phases
 typedef enum {
     TEST_PHASE_HUMAN,
     TEST_PHASE_MAX,
     TEST_PHASE_ENDURANCE,
+    TEST_PHASE_OVERLAP,
     TEST_PHASE_DONE
 } test_phase_t;
 
-int main(void)
-{
+int main(void) {
     board_init();
     tusb_init();
     stdio_init_all();
     sleep_ms(100);
 
     printf("\n=================================\n");
-    printf("  kb-tester v1.2\n");
+    printf("  kb-tester v1.3\n");
     printf("  UK QWERTY Keyboard Tester\n");
     printf("=================================\n\n");
 
@@ -277,8 +333,6 @@ int main(void)
         "{{[[((<<>>))]]}} !!!??? @@@### $$$%%%\n"
         "--- End of Test ---\n\n";
 
-    // Endurance test: ~2KB of real-world text from Wikipedia
-    // Non-ASCII characters replaced with periods for compatibility
     const char* endurance_test =
         "From: https://en.wikipedia.org/wiki/Saskatchewan_Roughriders\n\n"
         "The Saskatchewan Roughriders are a professional Canadian football team based in\n"
@@ -309,69 +363,78 @@ int main(void)
 
     test_phase_t current_phase = TEST_PHASE_HUMAN;
 
-    // Start Phase 1: Human-like typing
     printf("\n=================================\n");
     printf("  PHASE 1: Human-like Typing\n");
     printf("=================================\n");
     printf("  - Inter-key delay: 15-375ms (variable)\n");
     start_typing(test_message, TYPING_MODE_HUMAN);
 
-    blink_interval_ms = 100; // Fast blink while typing
+    blink_interval_ms = 100;
 
     while (current_phase != TEST_PHASE_DONE) {
         tud_task();
-        typing_task();
-        led_blinking_task();
 
-        if (typing_ctx.state == TYPING_COMPLETE) {
-            if (current_phase == TEST_PHASE_HUMAN) {
-                printf("PHASE 1 Complete! Sent %u characters.\n", typing_ctx.chars_sent);
+        switch (current_phase) {
+            case TEST_PHASE_HUMAN:
+            case TEST_PHASE_MAX:
+            case TEST_PHASE_ENDURANCE:
+                typing_task();
+                if (typing_ctx.state == TYPING_COMPLETE) {
+                    if (current_phase == TEST_PHASE_HUMAN) {
+                        printf("PHASE 1 Complete! Sent %u characters.\n", typing_ctx.chars_sent);
+                        current_phase = TEST_PHASE_MAX;
+                        printf("\n=================================\n");
+                        printf("  PHASE 2: Max-Speed Typing\n");
+                        printf("=================================\n");
+                        printf("  - Inter-key delay: 2ms (minimal)\n");
+                        sleep_ms(1000);
+                        start_typing(test_message, TYPING_MODE_MAX_SPEED);
+                    } else if (current_phase == TEST_PHASE_MAX) {
+                        printf("PHASE 2 Complete! Sent %u characters.\n", typing_ctx.chars_sent);
+                        current_phase = TEST_PHASE_ENDURANCE;
+                        printf("\n=================================\n");
+                        printf("  PHASE 3: Endurance Test\n");
+                        printf("=================================\n");
+                        printf("  - ~2KB of real-world text at max speed\n");
+                        sleep_ms(1000);
+                        start_typing(endurance_test, TYPING_MODE_MAX_SPEED);
+                    } else { // Endurance
+                        printf("PHASE 3 Complete! Sent %u characters.\n", typing_ctx.chars_sent);
+                        current_phase = TEST_PHASE_OVERLAP;
+                        printf("\n=================================\n");
+                        printf("  PHASE 4: Typing Overlap Test\n");
+                        printf("=================================\n");
+                        printf("  - Simulating 't' and 'o' overlap\n");
+                        sleep_ms(1000);
+                        overlap_ctx = OVERLAP_IDLE;
+                    }
+                }
+                break;
 
-                // Start Phase 2: Max-speed typing
-                current_phase = TEST_PHASE_MAX;
-                printf("\n=================================\n");
-                printf("  PHASE 2: Max-Speed Typing\n");
-                printf("=================================\n");
-                printf("  - Inter-key delay: 2ms (minimal)\n");
-                printf("  - Gated by tud_hid_ready()\n");
-
-                sleep_ms(1000); // Pause between phases
-                start_typing(test_message, TYPING_MODE_MAX_SPEED);
-
-            } else if (current_phase == TEST_PHASE_MAX) {
-                printf("PHASE 2 Complete! Sent %u characters.\n", typing_ctx.chars_sent);
-
-                // Start Phase 3: Endurance test (2KB at max speed)
-                current_phase = TEST_PHASE_ENDURANCE;
-                printf("\n=================================\n");
-                printf("  PHASE 3: Endurance Test\n");
-                printf("=================================\n");
-                printf("  - ~2KB of real-world text\n");
-                printf("  - Max-speed typing\n");
-                printf("  - Inter-key delay: 2ms (minimal)\n");
-
-                sleep_ms(1000); // Pause between phases
-                start_typing(endurance_test, TYPING_MODE_MAX_SPEED);
-
-            } else if (current_phase == TEST_PHASE_ENDURANCE) {
-                printf("PHASE 3 Complete! Sent %u characters.\n", typing_ctx.chars_sent);
-                current_phase = TEST_PHASE_DONE;
-            }
+            case TEST_PHASE_OVERLAP:
+                overlap_task();
+                if (overlap_ctx == OVERLAP_DONE) {
+                    printf("PHASE 4 Complete!\n");
+                    current_phase = TEST_PHASE_DONE;
+                }
+                break;
         }
+
+        led_blinking_task();
     }
 
     printf("\n=================================\n");
     printf("  All Tests Complete!\n");
     printf("=================================\n");
 
-    board_led_write(true); // Solid LED when done
+    board_led_write(true);
     blink_interval_ms = 0;
 
     printf("Test finished. Rebooting to bootloader in 3 seconds...\n");
     sleep_ms(3000);
 
     printf("Rebooting now...\n");
-    sleep_ms(100); // Give UART time to flush
+    sleep_ms(100);
     reset_usb_boot(0, 0);
 
     return 0;
