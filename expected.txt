@@ -1,31 +1,52 @@
 === kb-tester: Human-like Typing Test ===
-
-Hello from kb-tester!
-This is a test of the UK QWERTY keyboard layout with random timing.
-
-Testing special characters:
-  Quotes: "Hello" and 'world'
-  Symbols: !@#$%^&*()_+-={}[]|\:;"'<>,.?/
-  Numbers: 0123456789
-  UK Pound: £100.00
-
-Testing case:
-  lowercase: abcdefghijklmnopqrstuvwxyz
-  UPPERCASE: ABCDEFGHIJKLMNOPQRSTUVWXYZ
-
+Hello from kb-tester! This is a test of the UK QWERTY keyboard layout.
+Special characters: "Hello" & 'world'. Numbers: 0123456789. UK Pound: £100.
+lowercase: abcdefghijklmnopqrstuvwxyz. UPPERCASE: ABCDEFGHIJKLMNOPQRSTUVWXYZ.
 --- Stress Test Patterns ---
-
-Rapid burst: thequickbrownfoxjumpsoverthelazydog
-With spaces: the quick brown fox jumps over the lazy dog
-Shift heavy: The Quick Brown Fox Jumps Over The Lazy Dog!
-Number spam: 1234567890 9876543210 1357924680
-Symbol test: {{[[((<<>>))]]}} !!!??? @@@### $$$%%%
-
---- Edge Case Tests ---
-
-Repeated chars: aaaaaaaaaa AAAAAAAAAA 1111111111
-Alt shift: AaAaAaAa BbBbBbBb CcCcCcCc DdDdDdDd
-Punctuation: ... ,,, ;;; ::: --- ___ +++
-
+thequickbrownfoxjumpsoverthelazydog
+the quick brown fox jumps over the lazy dog
+The Quick Brown Fox Jumps Over The Lazy Dog!
+1234567890 9876543210 1357924680
+{{[[((<<>>))]]}} !!!??? @@@### $$$%%%
 --- End of Test ---
+
+=== kb-tester: Human-like Typing Test ===
+Hello from kb-tester! This is a test of the UK QWERTY keyboard layout.
+Special characters: "Hello" & 'world'. Numbers: 0123456789. UK Pound: £100.
+lowercase: abcdefghijklmnopqrstuvwxyz. UPPERCASE: ABCDEFGHIJKLMNOPQRSTUVWXYZ.
+--- Stress Test Patterns ---
+thequickbrownfoxjumpsoverthelazydog
+the quick brown fox jumps over the lazy dog
+The Quick Brown Fox Jumps Over The Lazy Dog!
+1234567890 9876543210 1357924680
+{{[[((<<>>))]]}} !!!??? @@@### $$$%%%
+--- End of Test ---
+
+From: https://en.wikipedia.org/wiki/Saskatchewan_Roughriders
+
+The Saskatchewan Roughriders are a professional Canadian football team based in
+Regina, Saskatchewan. The Roughriders compete in the Canadian Football League
+(CFL) as a member club of the league's West Division. The Roughriders were
+founded in 1910 as the Regina Rugby Club. Although Saskatchewan was not the
+first team to play football in Western Canada, the club has maintained an unbroken
+organizational continuity since their founding. The Roughriders are the fourth-oldest
+professional gridiron football team in existence today (only the Arizona Cardinals,
+Hamilton Tiger-Cats and Toronto Argonauts are older). The Roughriders are both the
+oldest professional sports team still in existence that continuously has been based in
+Western Canada and the oldest in North America to continuously have been based
+west of St. Louis, Missouri. The team changed their name to the Regina Roughriders
+in 1924, and to the current moniker in 1946. The Roughriders played their home
+games at historic Taylor Field from 1936 to 2016; in 2017, the team moved to the
+newly constructed Mosaic Stadium at Evraz Place.
+The team draws fans from across Saskatchewan and Canada who are affectionately
+known as the Rider Nation.
+[3] The Roughriders play in the smallest market in the
+CFL, and the second-smallest major-league market in North America (only Green
+Bay, Wisconsin is smaller). They have finished first in what is now the West Division
+nine times and have won the Western championship a record 29 times. They have
+played for the Grey Cup 20 times, winning five (1966, 1989, 2007, 2013, 2025).
+The team has had 20 players inducted into the Canadian Football Hall of Fame. The
+Riders' biggest rival is the Winnipeg Blue Bombers; games between the two are often
+sold out before the beginning of the season.[4] The Roughriders Football Club and the
+city of Regina have hosted the Grey Cup four times (1995, 2003, 2013,
 

@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <time.h>
 #include "pico/stdlib.h"
+#include "pico/bootrom.h"
 #include "tusb.h"
 #include "bsp/board.h"
 #include "char_to_hid.h"
@@ -24,30 +25,38 @@ static bool led_state = false;
 // Random number state (simple LCG)
 static uint32_t rng_state = 0;
 
+// A single static report to prevent stack-related race conditions
+static hid_keyboard_report_t keyboard_report;
+
 // Typing state machine
 typedef enum {
     TYPING_IDLE,
-    TYPING_KEY_PRESSED,
-    TYPING_KEY_RELEASED,
-    TYPING_WAITING_NEXT,
+    TYPING_KEY_PRESS,
+    TYPING_KEY_RELEASE,
     TYPING_COMPLETE
 } typing_state_t;
 
+// Typing speed mode
+typedef enum {
+    TYPING_MODE_HUMAN,
+    TYPING_MODE_MAX_SPEED
+} typing_mode_t;
+
 typedef struct {
     typing_state_t state;
+    typing_mode_t mode;
     const char* text;
     size_t text_len;
     size_t current_index;
     uint32_t next_action_time_ms;
     uint32_t chars_sent;
-    bool key_was_sent;  // Track if we actually sent a key in PRESSED state
 } typing_context_t;
 
 static typing_context_t typing_ctx = {0};
 
 // Forward declarations
 void typing_task(void);
-void start_typing(const char* text);
+void start_typing(const char* text, typing_mode_t mode);
 void led_blinking_task(void);
 uint32_t random_range(uint32_t min, uint32_t max);
 uint32_t millis(void);
@@ -57,192 +66,150 @@ uint32_t millis(void);
 //--------------------------------------------------------------------+
 
 // Invoked when received GET_REPORT control request
-// Application must fill buffer report's content and return its length.
-// Return zero will cause the stack to STALL request
 uint16_t tud_hid_get_report_cb(uint8_t instance, uint8_t report_id,
                                 hid_report_type_t report_type,
                                 uint8_t* buffer, uint16_t reqlen)
 {
-    // Not used in this application
-    (void) instance;
-    (void) report_id;
-    (void) report_type;
-    (void) buffer;
-    (void) reqlen;
-
+    (void) instance; (void) report_id; (void) report_type; (void) buffer; (void) reqlen;
     return 0;
 }
 
-// Invoked when received SET_REPORT control request or
-// received data on OUT endpoint ( Report ID = 0, Type = 0 )
+// Invoked when received SET_REPORT control request
 void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id,
                             hid_report_type_t report_type,
                             uint8_t const* buffer, uint16_t bufsize)
 {
-    // Not used in this application (would handle LED state for Caps Lock, etc.)
-    (void) instance;
-    (void) report_id;
-    (void) report_type;
-    (void) buffer;
-    (void) bufsize;
+    (void) instance; (void) report_id; (void) report_type; (void) buffer; (void) bufsize;
 }
+
+// Invoked when a HID report is successfully sent to the host
+void tud_hid_report_complete_cb(uint8_t instance, uint8_t const* report, uint16_t len)
+{
+    (void) instance; (void) report; (void) len;
+}
+
 
 //--------------------------------------------------------------------+
 // Main Functions
 //--------------------------------------------------------------------+
 
-// Get current time in milliseconds
 uint32_t millis(void)
 {
     return to_ms_since_boot(get_absolute_time());
 }
 
-// Simple random number generator (Linear Congruential Generator)
 uint32_t random_range(uint32_t min, uint32_t max)
 {
-    // LCG parameters from Numerical Recipes
     rng_state = (rng_state * 1664525UL + 1013904223UL);
     uint32_t range = max - min;
     if (range == 0) return min;
     return min + (rng_state % range);
 }
 
-// Start typing a string with the state machine
-void start_typing(const char* text)
+void start_typing(const char* text, typing_mode_t mode)
 {
     typing_ctx.state = TYPING_IDLE;
+    typing_ctx.mode = mode;
     typing_ctx.text = text;
     typing_ctx.text_len = strlen(text);
     typing_ctx.current_index = 0;
     typing_ctx.next_action_time_ms = millis();
     typing_ctx.chars_sent = 0;
-    typing_ctx.key_was_sent = false;
 
-    printf("\nStarting typing state machine...\n");
     printf("Text length: %zu characters\n", typing_ctx.text_len);
 }
 
-// Typing state machine - call this in main loop
 void typing_task(void)
 {
     uint32_t now = millis();
 
-    // Don't do anything until it's time
-    if (now < typing_ctx.next_action_time_ms) {
+    if (now < typing_ctx.next_action_time_ms || !tud_hid_ready()) {
         return;
     }
 
     switch (typing_ctx.state) {
         case TYPING_IDLE:
-            // Check if we have more characters to type
             if (typing_ctx.current_index >= typing_ctx.text_len) {
                 typing_ctx.state = TYPING_COMPLETE;
                 break;
             }
-
-            // Move to key press state (will process next iteration)
-            typing_ctx.state = TYPING_KEY_PRESSED;
-            typing_ctx.next_action_time_ms = now;  // Process immediately next time
+            typing_ctx.state = TYPING_KEY_PRESS;
             break;
 
-        case TYPING_KEY_PRESSED: {
+        case TYPING_KEY_PRESS: {
             char c = typing_ctx.text[typing_ctx.current_index];
-            typing_ctx.key_was_sent = false;
+            bool sent = false;
 
-            // Send key press
+            memset(&keyboard_report, 0, sizeof(keyboard_report));
+
             if (c == '\n' || c == '\r') {
-                // Enter key
-                uint8_t keycode[6] = {0x28, 0, 0, 0, 0, 0};
-                tud_hid_keyboard_report(0, 0, keycode);
-                typing_ctx.key_was_sent = true;
+                keyboard_report.keycode[0] = 0x28; // Enter
+                sent = true;
             } else if (c == '\t') {
-                // Tab key
-                uint8_t keycode[6] = {0x2B, 0, 0, 0, 0, 0};
-                tud_hid_keyboard_report(0, 0, keycode);
-                typing_ctx.key_was_sent = true;
+                keyboard_report.keycode[0] = 0x2B; // Tab
+                sent = true;
             } else {
-                // Regular character
                 uint8_t char_index = (uint8_t)c;
                 if (char_index < 164) {
                     hid_mapping_t mapping = ascii_to_hid[char_index];
                     if (mapping.key != 0 || c == ' ') {
-                        uint8_t keycode[6] = {mapping.key, 0, 0, 0, 0, 0};
-                        tud_hid_keyboard_report(0, mapping.mod, keycode);
-                        typing_ctx.key_was_sent = true;
+                        keyboard_report.modifier = mapping.mod;
+                        keyboard_report.keycode[0] = mapping.key;
+                        sent = true;
                     }
                 }
             }
 
-            // If we couldn't send this character, skip it
-            if (!typing_ctx.key_was_sent) {
+            if (sent) {
+                tud_hid_keyboard_report(0, keyboard_report.modifier, keyboard_report.keycode);
+                typing_ctx.next_action_time_ms = now + 10;
+                typing_ctx.state = TYPING_KEY_RELEASE;
+            } else {
                 printf("SKIP: char 0x%02x at index %zu\n", (uint8_t)c, typing_ctx.current_index);
                 typing_ctx.current_index++;
                 typing_ctx.state = TYPING_IDLE;
-                typing_ctx.next_action_time_ms = now + 5;  // Small delay before next
-                break;
             }
-
-            // Schedule key release - 10ms to ensure press report is sent
-            typing_ctx.next_action_time_ms = now + 10;
-            typing_ctx.state = TYPING_KEY_RELEASED;
             break;
         }
 
-        case TYPING_KEY_RELEASED: {
-            // Send key release
+        case TYPING_KEY_RELEASE: {
             tud_hid_keyboard_report(0, 0, NULL);
 
-            typing_ctx.current_index++;  // Move to next character
+            typing_ctx.current_index++;
             typing_ctx.chars_sent++;
 
-            // Calculate delay until next character
-            // All characters treated the same - no special "repeat" logic needed!
-            // Minimum 30ms to ensure USB fully processes the release
-            uint32_t delay;
-            uint32_t rand_val = random_range(0, 100);
-
-            if (rand_val < 50) {
-                delay = random_range(30, 60);  // Fast typing (min 30ms for USB)
-            } else if (rand_val < 85) {
-                delay = random_range(60, 151);  // Normal typing
-            } else if (rand_val < 97) {
-                delay = random_range(150, 401);  // Pause
-            } else {
-                delay = random_range(400, 751);  // Long pause
-            }
-
-            // Progress indicator
-            if (typing_ctx.chars_sent % 50 == 0) {
+            if (typing_ctx.chars_sent > 0 && typing_ctx.chars_sent % 100 == 0) {
                 printf("  Progress: %u/%zu characters (%.1f%%)\n",
                        typing_ctx.chars_sent, typing_ctx.text_len,
                        (100.0 * typing_ctx.chars_sent) / typing_ctx.text_len);
             }
 
+            uint32_t delay;
+            if (typing_ctx.mode == TYPING_MODE_HUMAN) {
+                uint32_t rand_val = random_range(0, 100);
+                if (rand_val < 50)      delay = random_range(15, 30);
+                else if (rand_val < 85) delay = random_range(30, 75);
+                else if (rand_val < 97) delay = random_range(75, 200);
+                else                    delay = random_range(200, 375);
+            } else { // TYPING_MODE_MAX_SPEED
+                delay = 2; // Minimal delay, mostly gated by tud_hid_ready()
+            }
+
             typing_ctx.next_action_time_ms = now + delay;
-            typing_ctx.state = TYPING_WAITING_NEXT;
+            typing_ctx.state = TYPING_IDLE;
             break;
         }
 
-        case TYPING_WAITING_NEXT:
-            // Transition back to idle (next iteration will process next char)
-            typing_ctx.state = TYPING_IDLE;
-            typing_ctx.next_action_time_ms = now;  // Ready for next char
-            break;
-
         case TYPING_COMPLETE:
-            // Send final release to be safe
-            tud_hid_keyboard_report(0, 0, NULL);
-            printf("\nTyping complete! Sent %u characters\n", typing_ctx.chars_sent);
-            typing_ctx.state = TYPING_COMPLETE;  // Stay in this state
+            // This state is now just a signal to the main loop
             break;
     }
 }
 
-// LED blinking task
 void led_blinking_task(void)
 {
+    if (blink_interval_ms == 0) return;
     absolute_time_t now = get_absolute_time();
-
     if (absolute_time_diff_us(last_blink, now) > (blink_interval_ms * 1000)) {
         last_blink = now;
         led_state = !led_state;
@@ -254,150 +221,158 @@ void led_blinking_task(void)
 // Main
 //--------------------------------------------------------------------+
 
+// Overall test phases
+typedef enum {
+    TEST_PHASE_HUMAN,
+    TEST_PHASE_MAX,
+    TEST_PHASE_ENDURANCE,
+    TEST_PHASE_DONE
+} test_phase_t;
+
 int main(void)
 {
-    // Initialize board and USB
     board_init();
     tusb_init();
     stdio_init_all();
-
-    // Wait a moment for UART to stabilize
     sleep_ms(100);
 
-    printf("\n");
-    printf("=================================\n");
-    printf("  kb-tester v1.0\n");
+    printf("\n=================================\n");
+    printf("  kb-tester v1.2\n");
     printf("  UK QWERTY Keyboard Tester\n");
-    printf("=================================\n");
-    printf("\n");
+    printf("=================================\n\n");
 
-    // Fast blink during initialization
     blink_interval_ms = 250;
-
     printf("Waiting for USB enumeration...\n");
-
-    // Wait for USB to enumerate
     while (!tud_mounted()) {
         tud_task();
         led_blinking_task();
-        sleep_ms(1);
     }
 
     printf("USB mounted successfully!\n");
-    printf("Device: kb-tester (UK QWERTY)\n");
-    printf("\n");
+    rng_state = to_ms_since_boot(get_absolute_time());
+    printf("RNG initialized with seed: %lu\n\n", rng_state);
 
-    // Initialize random number generator with time
-    // Use a combination of ticks to get better randomness
-    rng_state = to_ms_since_boot(get_absolute_time()) * 1234567UL;
-    printf("RNG initialized with seed: %lu\n", rng_state);
-    printf("\n");
-
-    // Slow blink when ready
     blink_interval_ms = 1000;
-
     printf("Waiting 3 seconds before typing...\n");
-
-    // Wait 3 seconds to give user time to focus text editor
     for (int i = 3; i > 0; i--) {
         printf("%d...\n", i);
-        for (int j = 0; j < 100; j++) {
+        absolute_time_t end_time = make_timeout_time_ms(1000);
+        while (!time_reached(end_time)) {
             tud_task();
             led_blinking_task();
             sleep_ms(10);
         }
     }
 
-    printf("\n");
-    printf("=================================\n");
-    printf("  Starting Test Sequence\n");
-    printf("=================================\n");
-    printf("\n");
-
-    // Test message
-    // NOTE: Symbols line removed because special characters (|\, etc.)
-    // may not work correctly on laptop keyboards vs full-size UK keyboards.
-    // Focus is on normal text since user reported drops in regular words.
     const char* test_message =
         "=== kb-tester: Human-like Typing Test ===\n"
-        "\n"
-        "Hello from kb-tester!\n"
-        "This is a test of the UK QWERTY keyboard layout with random timing.\n"
-        "\n"
-        "Testing special characters:\n"
-        "  Quotes: \"Hello\" and 'world'\n"
-        "  Numbers: 0123456789\n"
-        "  UK Pound: \xc2\xa3""100.00\n"
-        "\n"
-        "Testing case:\n"
-        "  lowercase: abcdefghijklmnopqrstuvwxyz\n"
-        "  UPPERCASE: ABCDEFGHIJKLMNOPQRSTUVWXYZ\n"
-        "\n"
+        "Hello from kb-tester! This is a test of the UK QWERTY keyboard layout.\n"
+        "Special characters: \"Hello\" & 'world'. Numbers: 0123456789. UK Pound: \xa3""100.\n"
+        "lowercase: abcdefghijklmnopqrstuvwxyz. UPPERCASE: ABCDEFGHIJKLMNOPQRSTUVWXYZ.\n"
         "--- Stress Test Patterns ---\n"
-        "\n"
-        "Rapid burst: thequickbrownfoxjumpsoverthelazydog\n"
-        "With spaces: the quick brown fox jumps over the lazy dog\n"
-        "Shift heavy: The Quick Brown Fox Jumps Over The Lazy Dog!\n"
-        "Number spam: 1234567890 9876543210 1357924680\n"
-        "Symbol test: {{[[((<<>>))]]}} !!!??? @@@### $$$%%%\n"
-        "\n"
-        "--- Edge Case Tests ---\n"
-        "\n"
-        "Repeated chars: aaaaaaaaaa AAAAAAAAAA 1111111111\n"
-        "Alt shift: AaAaAaAa BbBbBbBb CcCcCcCc DdDdDdDd\n"
-        "Punctuation: ... ,,, ;;; ::: --- ___ +++\n"
-        "\n"
-        "--- End of Test ---\n"
-        "\n";
+        "thequickbrownfoxjumpsoverthelazydog\n"
+        "the quick brown fox jumps over the lazy dog\n"
+        "The Quick Brown Fox Jumps Over The Lazy Dog!\n"
+        "1234567890 9876543210 1357924680\n"
+        "{{[[((<<>>))]]}} !!!??? @@@### $$$%%%\n"
+        "--- End of Test ---\n\n";
 
-    // Type with human-like random typing
-    printf("Mode: Human-like typing with state machine\n");
-    printf("  - Key hold time: 10ms (constant, avoid OS repeat)\n");
-    printf("  - Inter-key delay: 30-750ms (variable, min 30ms for USB)\n");
-    printf("  - All chars treated equally (no special repeat logic)\n");
-    printf("  - USB serviced every ~0.1ms (proper embedded approach)\n");
-    printf("  - Total characters: %zu\n", strlen(test_message));
-    printf("\n");
+    // Endurance test: ~2KB of real-world text from Wikipedia
+    // Non-ASCII characters replaced with periods for compatibility
+    const char* endurance_test =
+        "From: https://en.wikipedia.org/wiki/Saskatchewan_Roughriders\n\n"
+        "The Saskatchewan Roughriders are a professional Canadian football team based in\n"
+        "Regina, Saskatchewan. The Roughriders compete in the Canadian Football League\n"
+        "(CFL) as a member club of the league's West Division. The Roughriders were\n"
+        "founded in 1910 as the Regina Rugby Club. Although Saskatchewan was not the\n"
+        "first team to play football in Western Canada, the club has maintained an unbroken\n"
+        "organizational continuity since their founding. The Roughriders are the fourth-oldest\n"
+        "professional gridiron football team in existence today (only the Arizona Cardinals,\n"
+        "Hamilton Tiger-Cats and Toronto Argonauts are older). The Roughriders are both the\n"
+        "oldest professional sports team still in existence that continuously has been based in\n"
+        "Western Canada and the oldest in North America to continuously have been based\n"
+        "west of St. Louis, Missouri. The team changed their name to the Regina Roughriders\n"
+        "in 1924, and to the current moniker in 1946. The Roughriders played their home\n"
+        "games at historic Taylor Field from 1936 to 2016; in 2017, the team moved to the\n"
+        "newly constructed Mosaic Stadium at Evraz Place.\n"
+        "The team draws fans from across Saskatchewan and Canada who are affectionately\n"
+        "known as the Rider Nation.\n"
+        "[3] The Roughriders play in the smallest market in the\n"
+        "CFL, and the second-smallest major-league market in North America (only Green\n"
+        "Bay, Wisconsin is smaller). They have finished first in what is now the West Division\n"
+        "nine times and have won the Western championship a record 29 times. They have\n"
+        "played for the Grey Cup 20 times, winning five (1966, 1989, 2007, 2013, 2025).\n"
+        "The team has had 20 players inducted into the Canadian Football Hall of Fame. The\n"
+        "Riders' biggest rival is the Winnipeg Blue Bombers; games between the two are often\n"
+        "sold out before the beginning of the season.[4] The Roughriders Football Club and the\n"
+        "city of Regina have hosted the Grey Cup four times (1995, 2003, 2013,\n\n";
 
-    // Fast blink while typing
-    blink_interval_ms = 100;
+    test_phase_t current_phase = TEST_PHASE_HUMAN;
 
-    // Start the typing state machine
-    start_typing(test_message);
+    // Start Phase 1: Human-like typing
+    printf("\n=================================\n");
+    printf("  PHASE 1: Human-like Typing\n");
+    printf("=================================\n");
+    printf("  - Inter-key delay: 15-375ms (variable)\n");
+    start_typing(test_message, TYPING_MODE_HUMAN);
 
-    // Main event loop - proper embedded style!
-    bool typing_done = false;
-    while (1) {
-        // Service USB stack frequently (every ~1ms)
+    blink_interval_ms = 100; // Fast blink while typing
+
+    while (current_phase != TEST_PHASE_DONE) {
         tud_task();
-
-        // Service typing state machine
         typing_task();
-
-        // Service LED blinking
         led_blinking_task();
 
-        // Check if typing is complete
-        if (typing_ctx.state == TYPING_COMPLETE && !typing_done) {
-            printf("\n");
-            printf("=================================\n");
-            printf("  Test Complete!\n");
-            printf("=================================\n");
-            printf("Total characters sent: %u\n", typing_ctx.chars_sent);
-            printf("\n");
+        if (typing_ctx.state == TYPING_COMPLETE) {
+            if (current_phase == TEST_PHASE_HUMAN) {
+                printf("PHASE 1 Complete! Sent %u characters.\n", typing_ctx.chars_sent);
 
-            // Solid LED when complete
-            board_led_write(true);
-            blink_interval_ms = 0;  // Stop blinking
+                // Start Phase 2: Max-speed typing
+                current_phase = TEST_PHASE_MAX;
+                printf("\n=================================\n");
+                printf("  PHASE 2: Max-Speed Typing\n");
+                printf("=================================\n");
+                printf("  - Inter-key delay: 2ms (minimal)\n");
+                printf("  - Gated by tud_hid_ready()\n");
 
-            printf("Test finished. Device will remain active.\n");
-            typing_done = true;
+                sleep_ms(1000); // Pause between phases
+                start_typing(test_message, TYPING_MODE_MAX_SPEED);
+
+            } else if (current_phase == TEST_PHASE_MAX) {
+                printf("PHASE 2 Complete! Sent %u characters.\n", typing_ctx.chars_sent);
+
+                // Start Phase 3: Endurance test (2KB at max speed)
+                current_phase = TEST_PHASE_ENDURANCE;
+                printf("\n=================================\n");
+                printf("  PHASE 3: Endurance Test\n");
+                printf("=================================\n");
+                printf("  - ~2KB of real-world text\n");
+                printf("  - Max-speed typing\n");
+                printf("  - Inter-key delay: 2ms (minimal)\n");
+
+                sleep_ms(1000); // Pause between phases
+                start_typing(endurance_test, TYPING_MODE_MAX_SPEED);
+
+            } else if (current_phase == TEST_PHASE_ENDURANCE) {
+                printf("PHASE 3 Complete! Sent %u characters.\n", typing_ctx.chars_sent);
+                current_phase = TEST_PHASE_DONE;
+            }
         }
-
-        // Small yield to prevent busy-looping too hard
-        // (but keep it minimal so tud_task runs frequently)
-        sleep_us(100);  // 100 microseconds = 0.1ms
     }
+
+    printf("\n=================================\n");
+    printf("  All Tests Complete!\n");
+    printf("=================================\n");
+
+    board_led_write(true); // Solid LED when done
+    blink_interval_ms = 0;
+
+    printf("Test finished. Rebooting to bootloader in 3 seconds...\n");
+    sleep_ms(3000);
+
+    printf("Rebooting now...\n");
+    sleep_ms(100); // Give UART time to flush
+    reset_usb_boot(0, 0);
 
     return 0;
 }
